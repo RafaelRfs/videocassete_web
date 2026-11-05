@@ -358,5 +358,116 @@
  },
  "drmBlack": {
   "message": "o vídeo desta página usa DRM (EME) e o navegador entrega a imagem preta para gravação; a gravação foi descartada para não salvar um arquivo preto"
+ },
+ "st_converting": {
+  "message": "Convertendo"
+ },
+ "postLabel": {
+  "message": "Depois de pronto"
+ },
+ "postTitle": {
+  "message": "Depois de baixar, capturar ou gravar: reduz a resolução (conta o lado menor) e/ou comprime em HEVC"
+ },
+ "postOriginal": {
+  "message": "Original"
+ },
+ "adblockOn": {
+  "message": "AdBlock"
+ },
+ "adblockOff": {
+  "message": "AdBlock off"
+ },
+ "adblockTitleOn": {
+  "message": "Bloqueio de anúncios ligado em {0}. Clique para desligar (recarrega a aba)."
+ },
+ "adblockTitleOff": {
+  "message": "Bloqueio de anúncios desligado em {0}. Clique para ligar (recarrega a aba)."
+ },
+ "adsShow": {
+  "message": "Mostrar {0} anúncio(s)"
+ },
+ "adsHide": {
+  "message": "Ocultar {0} anúncio(s)"
+ },
+ "badgeMain": {
+  "message": "PRINCIPAL"
+ },
+ "badgeMainTitle": {
+  "message": "o vídeo mais longo que não é anúncio"
+ },
+ "badgeAd": {
+  "message": "ANÚNCIO"
+ },
+ "adReasonHost": {
+  "message": "servidor de anúncio"
+ },
+ "adReasonVast": {
+  "message": "listado numa resposta VAST"
+ },
+ "adReasonShort": {
+  "message": "curto ({0} s) perto de um vídeo de {1}"
+ },
+ "adReasonPath": {
+  "message": "endereço com cara de anúncio"
+ },
+ "adsEmbedded": {
+  "message": "anúncio embutido: {0}"
+ },
+ "adsKept": {
+  "message": "(mantido)"
+ },
+ "adsRemoved": {
+  "message": "(será removido)"
+ },
+ "capTitle": {
+  "message": "Capturar pelo player"
+ },
+ "capDesc": {
+  "message": "Guarda o que o player da página recebe (YouTube, Instagram, Facebook): sem recodificar e sem anúncio. O vídeo toca mudo e acelerado; deixe a aba aberta até terminar."
+ },
+ "capSpeedTitle": {
+  "message": "Velocidade da captura"
+ },
+ "capSkip": {
+  "message": "pular anúncio"
+ },
+ "capture": {
+  "message": "Capturar"
+ },
+ "capturingOk": {
+  "message": "Capturando ✓"
+ },
+ "capPlayerTag": {
+  "message": "PLAYER"
+ },
+ "capPlayerVideo": {
+  "message": "Vídeo no player"
+ },
+ "capWebm": {
+  "message": "WebM (sai .webm/.mkv)"
+ },
+ "capDrm": {
+  "message": "DRM: o player não entrega mídia aberta"
+ },
+ "capNotActive": {
+  "message": "essa captura não está mais ativa neste navegador"
+ },
+ "capNoPlayer": {
+  "message": "nenhum player tocando neste frame: dê play no vídeo e tente de novo"
+ },
+ "capSwitched": {
+  "message": "o vídeo escolhido saiu do player; capturado o que está tocando"
+ },
+ "capFollowed": {
+  "message": "o player trocou de fonte depois do anúncio: a captura continuou"
+ },
+ "reasonVideoEnd": {
+  "message": "fim do vídeo"
+ },
+ "forceH264": {
+  "message": "Pedir só H.264/AAC ao player (MP4 na captura; recarregue a página)"
+ },
+ "keepAds": {
+  "message": "Manter anúncios embutidos no stream (SSAI)"
  }
 }

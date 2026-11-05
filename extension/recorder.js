@@ -80,13 +80,22 @@
     if (!video) return fail(t('recNoVideoHere'));
     if (Number.isInteger(opts.videoIndex)) video.scrollIntoView({ block: 'center' });   // feeds pausam vídeo fora da tela
     const rate = Number(opts.playbackRate) || 1;
-    const adSelector = opts.adSelector || '.ad-showing';
-    const isAd = () => !!(opts.waitForAds !== false && document.querySelector(adSelector));
+    // anúncio só no player deste vídeo (olhar a página toda pegava player pré-carregado e travava a espera)
+    const AD_STATE = '.ad-showing, .ad-interrupting, .jw-flag-ads, .vjs-ad-playing, .vjs-ad-loading, .ima-ad-playing';
+    const AD_UI = '.ytp-ad-player-overlay, .ytp-ad-player-overlay-layout, .videoAdUi, .ima-ad-container video';
+    const isAd = () => {
+      if (opts.waitForAds === false) return false;
+      if (video.closest && video.closest(AD_STATE)) return true;
+      const p = video.closest && video.closest('.html5-video-player, .jwplayer, .video-js, [class*="player"], [class*="Player"]');
+      return !!(p && (p.matches(AD_STATE) || p.querySelector(AD_UI)));
+    };
     const prevRate = video.playbackRate;
+    const prevLoop = video.loop;
+    video.loop = false;   // reels/Shorts repetem sem parar: sem isso o fim nunca chega
 
     function cleanup() {
       clearInterval(timer);
-      try { video.playbackRate = prevRate; } catch (e) { /* noop */ }
+      try { video.playbackRate = prevRate; video.loop = prevLoop; } catch (e) { /* noop */ }
       window.__sdRecorder.active = null;
     }
 
@@ -109,7 +118,7 @@
     port.onDisconnect.addListener(() => { if (!stopping) { stopping = true; try { recorder && recorder.stop(); } catch (e) { /* noop */ } cleanup(); } });
     window.__sdRecorder.active = { stop };
 
-    while (isAd()) {
+    for (let i = 0; isAd() && i < 180; i++) {   // no máximo 3 min esperando anúncio
       post({ type: 'status', note: t('waitAd') });
       await sleep(1000);
       if (stopping) return;
@@ -146,9 +155,13 @@
 
     const endAt = opts.duration ? video.currentTime + Number(opts.duration) : null;
     const t0 = Date.now();
-    let endedTicks = 0, blackChecks = 0, lastBeat = 0;
+    let endedTicks = 0, blackChecks = 0, lastBeat = 0, peak = 0, lastPos = 0;
     timer = setInterval(() => {
       if (stopping) return;
+      const d = isFinite(video.duration) ? video.duration : 0;
+      if (d > 0 && peak > d * 0.8 && video.currentTime + 1 < lastPos) return stop(t('reasonVideoEnd'));   // o player repetiu
+      peak = Math.max(peak, video.currentTime);
+      lastPos = video.currentTime;
       const ad = isAd();
       if (ad || video.paused) {
         if (recorder.state === 'recording') recorder.pause();

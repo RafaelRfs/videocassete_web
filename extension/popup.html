@@ -11,6 +11,18 @@
     <span id="hostStatus" class="pill" data-i18n="checking"></span>
   </header>
 
+  <div class="optbar">
+    <label data-i18n-title="postTitle"><span data-i18n="postLabel"></span>
+      <select id="postShort">
+        <option value="0" data-i18n="postOriginal"></option>
+        <option value="360">360p</option>
+        <option value="240">240p</option>
+      </select>
+    </label>
+    <label class="check"><input type="checkbox" id="postHevc"> HEVC</label>
+    <button id="adblockBtn" class="small-btn" hidden></button>
+  </div>
+
   <div id="permMissing" class="notice" hidden>
     <strong data-i18n="permTitle"></strong>
     <span data-i18n="permBody"></span>
@@ -29,6 +41,7 @@
   <section>
     <h2 data-i18n="inThisTab"></h2>
     <div id="streams"></div>
+    <button id="adsToggle" class="small-btn" hidden></button>
     <p id="noStreams" class="muted" data-i18n="noStreams" hidden></p>
     <div id="recBox" class="card rec" hidden>
       <div class="top">
@@ -48,6 +61,22 @@
       </div>
       <div id="recError" class="err" hidden></div>
     </div>
+  </section>
+
+  <section id="captureSection" hidden>
+    <h2 data-i18n="capTitle"></h2>
+    <p class="muted small" data-i18n="capDesc"></p>
+    <div class="actions">
+      <select id="capSpeed" data-i18n-title="capSpeedTitle">
+        <option value="1">1x</option>
+        <option value="2" selected>2x</option>
+        <option value="4">4x</option>
+        <option value="8">8x</option>
+      </select>
+      <label class="check"><input type="checkbox" id="capFromStart" checked> <span data-i18n="fromStart"></span></label>
+      <label class="check"><input type="checkbox" id="capSkip" checked> <span data-i18n="capSkip"></span></label>
+    </div>
+    <div id="capture"></div>
   </section>
 
   <section id="pageVideosSection" hidden>
@@ -79,6 +108,8 @@
       <label><span data-i18n="threads"></span>
         <input type="number" id="threads" min="1" max="32">
       </label>
+      <label class="check wide"><input type="checkbox" id="forceH264"> <span data-i18n="forceH264"></span></label>
+      <label class="check wide"><input type="checkbox" id="keepAds"> <span data-i18n="keepAds"></span></label>
       <label class="wide"><span data-i18n="outDir"></span>
         <input type="text" id="outDir" data-i18n-placeholder="outDirPlaceholder">
       </label>

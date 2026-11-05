@@ -358,5 +358,116 @@
  },
  "drmBlack": {
   "message": "this page's video uses DRM (EME) and the browser hands a black picture to recording; the recording was discarded so a black file is not saved"
+ },
+ "st_converting": {
+  "message": "Converting"
+ },
+ "postLabel": {
+  "message": "After it's done"
+ },
+ "postTitle": {
+  "message": "After downloading, capturing or recording: lower the resolution (counts the short side) and/or compress to HEVC"
+ },
+ "postOriginal": {
+  "message": "Original"
+ },
+ "adblockOn": {
+  "message": "AdBlock"
+ },
+ "adblockOff": {
+  "message": "AdBlock off"
+ },
+ "adblockTitleOn": {
+  "message": "Ad blocking is on for {0}. Click to turn it off (reloads the tab)."
+ },
+ "adblockTitleOff": {
+  "message": "Ad blocking is off for {0}. Click to turn it on (reloads the tab)."
+ },
+ "adsShow": {
+  "message": "Show {0} ad(s)"
+ },
+ "adsHide": {
+  "message": "Hide {0} ad(s)"
+ },
+ "badgeMain": {
+  "message": "MAIN"
+ },
+ "badgeMainTitle": {
+  "message": "the longest video that is not an ad"
+ },
+ "badgeAd": {
+  "message": "AD"
+ },
+ "adReasonHost": {
+  "message": "ad server"
+ },
+ "adReasonVast": {
+  "message": "listed in a VAST response"
+ },
+ "adReasonShort": {
+  "message": "short ({0} s) next to a {1} video"
+ },
+ "adReasonPath": {
+  "message": "address looks like an ad"
+ },
+ "adsEmbedded": {
+  "message": "embedded ad: {0}"
+ },
+ "adsKept": {
+  "message": "(kept)"
+ },
+ "adsRemoved": {
+  "message": "(will be removed)"
+ },
+ "capTitle": {
+  "message": "Capture from the player"
+ },
+ "capDesc": {
+  "message": "Keeps what the page's player receives (YouTube, Instagram, Facebook): no re-encoding and no ads. The video plays muted and fast; keep the tab open until it ends."
+ },
+ "capSpeedTitle": {
+  "message": "Capture speed"
+ },
+ "capSkip": {
+  "message": "skip ads"
+ },
+ "capture": {
+  "message": "Capture"
+ },
+ "capturingOk": {
+  "message": "Capturing ✓"
+ },
+ "capPlayerTag": {
+  "message": "PLAYER"
+ },
+ "capPlayerVideo": {
+  "message": "Video in the player"
+ },
+ "capWebm": {
+  "message": "WebM (saves .webm/.mkv)"
+ },
+ "capDrm": {
+  "message": "DRM: the player does not deliver open media"
+ },
+ "capNotActive": {
+  "message": "this capture is no longer active in this browser"
+ },
+ "capNoPlayer": {
+  "message": "no player is playing in this frame: press play and try again"
+ },
+ "capSwitched": {
+  "message": "the chosen video left the player; captured what is playing"
+ },
+ "capFollowed": {
+  "message": "the player switched source after the ad: the capture continued"
+ },
+ "reasonVideoEnd": {
+  "message": "end of the video"
+ },
+ "forceH264": {
+  "message": "Ask the player for H.264/AAC only (MP4 when capturing; reload the page)"
+ },
+ "keepAds": {
+  "message": "Keep ads embedded in the stream (SSAI)"
  }
 }

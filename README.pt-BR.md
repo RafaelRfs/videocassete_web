@@ -117,7 +117,37 @@ O card tracejado **Gravar o vídeo pela página** funciona com qualquer vídeo q
 
 A gravação vai para o disco a cada segundo. Fechar a aba não perde o que já foi gravado.
 
+### Capturar pelo player
+
+A seção **Capturar pelo player** aparece quando a aba tem um vídeo tocando por MSE (YouTube, Instagram, Facebook e players com `blob:`). Ela guarda os bytes que o próprio player recebe, sem recodificar:
+
+- **Velocidade:** 1x, 2x, 4x ou 8x. O vídeo toca mudo e acelerado enquanto os dados chegam; deixe a aba aberta até terminar.
+- **do início:** o que o player já tinha recebido antes do clique também entra, até 96 MB.
+- **pular anúncio:** clica no "Pular" sozinho.
+- Anúncio no meio do vídeo é cortado. Num feed (Shorts, reels), só aparece o vídeo que está tocando.
+- Por padrão a extensão pede só H.264/AAC ao player, para o resultado sair em MP4. Desligado nas Configurações, YouTube e outros mandam VP9/AV1/Opus e o arquivo sai `.webm`/`.mkv`.
+
+### Anúncios
+
+- **Botão AdBlock** no topo: liga ou desliga, só no site da aba, o bloqueio dos servidores de anúncio (`declarativeNetRequest`). Trocar recarrega a aba.
+- **Lista "Nesta aba":** o vídeo principal vem marcado **PRINCIPAL**. Os anúncios ficam escondidos atrás de "Mostrar N anúncio(s)", com o motivo de cada um: servidor de anúncio, URL listada numa resposta VAST, ou vídeo curto perto de um vídeo longo.
+- **Anúncio costurado no stream (SSAI):**
+  - no HLS, os trechos entre CUE-OUT e CUE-IN, DATERANGE SCTE-35, interstitials e blocos de servidor de anúncio saem do arquivo;
+  - no DASH com vários períodos, só o período principal é baixado.
+
+### Depois de pronto
+
+No topo do popup, **Depois de pronto**: **Original**, **360p** ou **240p**, e **HEVC**. Vale para qualquer download, captura ou gravação. Música (MP3) fica de fora.
+
+- A resolução conta o lado menor: um vídeo em pé de 1080x1920 vira 240x426. Nunca aumenta a resolução.
+- Usa a placa de vídeo quando o ffmpeg tem suporte (NVENC no Windows/Linux, VideoToolbox no Mac), e senão `libx265`/`libx264`.
+- O bitrate fica proporcional ao do original, com um teto.
+- Se o resultado ficar maior que o original, mantém o original. O card mostra o tamanho antes e depois.
+
 ### Configurações (no fim do popup)
+
+- **Pedir só H.264/AAC ao player:** padrão ligado, para a captura sair em MP4. Recarregue a página depois de mudar.
+- **Manter anúncios embutidos no stream (SSAI):** padrão desligado.
 
 - **Qualidade padrão**: melhor, até 1080p/720p/480p, ou menor.
 - **Conexões paralelas**: padrão 8. Aumente (16–32) com internet rápida. O processo local diminui sozinho se o site recusar.

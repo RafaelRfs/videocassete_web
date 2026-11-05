@@ -58,3 +58,12 @@ summary { cursor: pointer; color: var(--muted); }
 .settings .wide { grid-column: 1 / -1; }
 .settings input, .settings select { width: 100%; }
 .row { display: flex; gap: 6px; }
+
+/* 2.1.0 */
+.optbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 6px 0 10px; font-size: 12px; }
+.optbar select { margin-left: 4px; }
+.optbar .small-btn.on { background: #2f6fde; color: #fff; border-color: #2f6fde; }
+.optbar .small-btn.off { color: #c0392b; border-color: #c0392b; }
+.card.ad { opacity: .65; }
+.tag.main { background: #2f6fde; color: #fff; }
+.tag.adtag { background: #c0392b; color: #fff; }

@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.1.0 — 2026-11-05
+
+Techniques from the Android app (Stream Downloader Android) brought to the extension.
+
+- **Capture from the player (MSE):** keeps the bytes the page's player receives (YouTube, Instagram, Facebook), orders the fragments, drops repeats and ads, and merges with ffmpeg without re-encoding. Follows the playing source in feeds and after a mid-roll ad.
+- **Ads:**
+  - per-site AdBlock button (`declarativeNetRequest`);
+  - main video vs ad scoring in the stream list (ad servers, VAST, short next to long);
+  - SSAI removal in HLS (CUE-OUT/CUE-IN, SCTE-35 DATERANGE, interstitials, ad-server blocks);
+  - main period only in multi-period DASH.
+- **After it's done:** 360p/240p (short side) and HEVC, with GPU encoders when available and the original kept if the result is bigger.
+- **Fixes:** Instagram/Facebook `bytestart`/`byteend` pieces are no longer listed as files; recording checks ads only in the video's own player, waits at most 3 min for an ad and stops when a looping reel restarts.
+- Optional "ask the player for H.264/AAC only" and "keep embedded ads" settings.
+
 ## 2.0.0 — 2026-10-27
 
 First public release.

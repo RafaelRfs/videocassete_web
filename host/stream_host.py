@@ -25,9 +25,9 @@ import stream_worker as worker  # noqa: E402
 import platform_paths as plat  # noqa: E402
 from i18n import set_lang, tr  # noqa: E402
 
-VERSION = '2.0.0'
+VERSION = '2.1.0'
 STALE_SECONDS = 15   # worker sem atualizar o estado por mais que isso = interrompido
-ACTIVE = ('queued', 'starting', 'analyzing', 'downloading', 'merging', 'recording')
+ACTIVE = ('queued', 'starting', 'analyzing', 'downloading', 'merging', 'recording', 'converting')
 
 
 def read_message():
@@ -95,6 +95,18 @@ def save_host_cookies(d, host_cookies, host_headers=None):
             (d / 'host_headers.json').write_text(json.dumps(clean), encoding='utf-8')
 
 
+def set_job_fields(d, **fields):
+    job = read_json(d / 'job.json', {})
+    job.update(fields)
+    (d / 'job.json').write_text(json.dumps(job, ensure_ascii=False, indent=1), encoding='utf-8')
+    return job
+
+
+def post_fields(msg):
+    """Opções "depois de pronto": lado menor (240/360, 0 = original) e HEVC."""
+    return {'post_short': int(msg.get('post_short') or 0), 'post_hevc': bool(msg.get('post_hevc'))}
+
+
 def job_summary(d):
     job = read_json(d / 'job.json', {})
     st = read_json(d / 'state.json', {}) or {}
@@ -139,6 +151,7 @@ def handle(msg):
     if cmd == 'download':
         d = worker.new_job_dir(msg['url'], msg.get('title') or 'video', msg.get('headers') or {},
                                msg.get('quality') or 'best', int(msg.get('threads') or 8), msg.get('out_dir') or '')
+        set_job_fields(d, keep_ads=bool(msg.get('keep_ads')), **post_fields(msg))
         if msg.get('cookies'):   # fica fora do job.json e é apagado quando o download termina
             worker.write_cookie_file(msg['cookies'], d / 'cookies.txt')
         save_host_cookies(d, msg.get('host_cookies'), msg.get('host_headers'))
@@ -154,8 +167,8 @@ def handle(msg):
     if cmd == 'cancel':
         d = job_dir(msg['id'])
         info = job_summary(d)
-        if info['kind'] == 'recording' and info['status'] in ('recording', 'interrupted'):
-            for f in d.glob('recording.*'):   # gravação órfã (o navegador já não está mandando pedaços)
+        if info['kind'] in ('recording', 'mse') and info['status'] in ('recording', 'interrupted'):
+            for f in [*d.glob('recording.*'), *d.glob('track_*.raw')]:   # órfã: o navegador já não está mandando pedaços
                 f.unlink(missing_ok=True)
             st = read_json(d / 'state.json', {}) or {}
             st.update(status='cancelled', speed=0, updated=time.time())
@@ -215,7 +228,7 @@ class Recordings:
         d = worker.new_job_dir(msg.get('url') or '', msg.get('title') or tr('rec_default_title'), {}, 'rec', 1,
                                msg.get('out_dir') or '')
         job = read_json(d / 'job.json', {})
-        job.update(kind='recording', ext=ext, rate=float(msg.get('rate') or 1))
+        job.update(kind='recording', ext=ext, rate=float(msg.get('rate') or 1), **post_fields(msg))
         (d / 'job.json').write_text(json.dumps(job, ensure_ascii=False, indent=1), encoding='utf-8')
         self.open[d.name] = {'dir': d, 'file': open(d / f'recording.{ext}', 'ab'), 'bytes': 0, 't0': time.time(),
                              'pos': 0, 'dur': float(msg.get('duration') or 0), 'note': '', 'title': job['title']}
@@ -284,8 +297,118 @@ class Recordings:
             self.stop({'id': rec_id, 'reason': tr('rec_conn_closed')})
 
 
+class Captures:
+    """Captura pelo player (MSE): cada pedaço que o player entregou ao SourceBuffer chega aqui e vai para
+    track_<faixa>.raw como registro [tipo u8][tamanho u32][bytes] (tipo 1 = dados, 2 = abort do player).
+    No fim o worker ordena os fragmentos, tira repetidos e anúncios e junta as faixas com o ffmpeg."""
+
+    def __init__(self):
+        self.open = {}
+
+    def start(self, msg):
+        d = worker.new_job_dir(msg.get('url') or '', msg.get('title') or tr('cap_default_title'), {}, 'mse', 1,
+                               msg.get('out_dir') or '')
+        job = set_job_fields(d, kind='mse', **post_fields(msg))
+        self.open[d.name] = {'dir': d, 'files': {}, 'bytes': 0, 't0': time.time(), 'pos': 0, 'dur': 0.0,
+                             'note': tr('cap_waiting'), 'title': job['title'], 'ads': [], 'ad_start': None, 'chunks': 0}
+        self.save_state(d.name, 'recording')
+        return {'ok': True, 'id': d.name}
+
+    def save_state(self, cap_id, status, **extra):
+        c = self.open[cap_id]
+        elapsed = max(time.time() - c['t0'], 1)
+        st = {'status': status, 'title': c['title'], 'unit': 'percent', 'total': 100,
+              'done': int(c['pos'] * 100 / c['dur']) if c['dur'] else 0, 'bytes': c['bytes'],
+              'speed': int(c['bytes'] / elapsed), 'position': c['pos'], 'duration': c['dur'],
+              'note': c['note'], 'updated': time.time(), 'pid': os.getpid(), 'output': None, 'error': None}
+        st.update(extra)
+        tmp = c['dir'] / 'state.tmp'
+        tmp.write_text(json.dumps(st, ensure_ascii=False), encoding='utf-8')
+        os.replace(tmp, c['dir'] / 'state.json')
+
+    def _file(self, c, kind):
+        kind = 'audio' if kind == 'audio' else 'video'
+        if kind not in c['files']:
+            c['files'][kind] = open(c['dir'] / f'track_{kind}.raw', 'ab')
+        return c['files'][kind]
+
+    def chunk(self, msg):
+        c = self.open.get(msg.get('id'))
+        if not c:
+            return
+        data = base64.b64decode(msg.get('data') or '')
+        f = self._file(c, msg.get('kind'))
+        f.write(struct.pack('>BI', 1, len(data)) + data)
+        f.flush()
+        c['bytes'] += len(data)
+        c['chunks'] += 1
+
+    def abort(self, msg):
+        c = self.open.get(msg.get('id'))
+        if c:
+            self._file(c, msg.get('kind')).write(struct.pack('>BI', 2, 0))
+
+    def status(self, msg):
+        c = self.open.get(msg.get('id'))
+        if not c:
+            return
+        if msg.get('dur'):
+            c['dur'] = float(msg['dur'])
+        c['note'] = msg.get('note') or ''
+        self.save_state(msg['id'], 'recording')
+
+    def progress(self, msg):
+        c = self.open.get(msg.get('id'))
+        if not c:
+            return
+        t = float(msg.get('t') or 0)
+        own = msg.get('own', True)
+        if own:
+            if msg.get('dur'):
+                c['dur'] = float(msg['dur'])
+            # anúncio no mesmo stream: a interface de anúncio aparece enquanto toca a fonte capturada
+            if msg.get('ad') and c['ad_start'] is None:
+                c['ad_start'] = t
+            elif not msg.get('ad') and c['ad_start'] is not None:
+                c['ads'].append([c['ad_start'], t])
+                c['ad_start'] = None
+            c['pos'] = t
+        c['note'] = tr('cap_ad_playing') if not own else (tr('cap_ad_screen') if msg.get('ad') else
+                                                         ('' if c['chunks'] else tr('cap_no_data_yet')))
+        self.save_state(msg['id'], 'recording')
+
+    def stop(self, msg):
+        cap_id = msg.get('id')
+        c = self.open.get(cap_id)
+        if not c:
+            return {'ok': True}
+        for f in c['files'].values():
+            f.close()
+        if c['ad_start'] is not None:
+            c['ads'].append([c['ad_start'], c['pos'] + 0.5])
+        reason = msg.get('reason') or ''
+        if msg.get('discard') or c['bytes'] == 0:
+            for f in c['dir'].glob('track_*.raw'):
+                f.unlink(missing_ok=True)
+            if msg.get('discard') and (msg.get('cancelled') or not reason):
+                self.save_state(cap_id, 'cancelled', speed=0)
+            else:
+                self.save_state(cap_id, 'error', speed=0, error=reason if c['bytes'] else tr('cap_no_data'))
+        else:
+            set_job_fields(c['dir'], ads=c['ads'], duration=c['dur'])
+            self.save_state(cap_id, 'queued', note=reason, speed=0)
+            spawn_worker(c['dir'])
+        del self.open[cap_id]
+        return {'ok': True}
+
+    def close_all(self):
+        for cap_id in list(self.open):
+            self.stop({'id': cap_id, 'reason': tr('cap_conn_closed')})
+
+
 def main():
     recordings = Recordings()
+    captures = Captures()
     try:
         while True:   # sendNativeMessage manda 1 mensagem; connectNative (gravação) manda várias
             msg = read_message()
@@ -301,7 +424,14 @@ def main():
                 if cmd == 'rec_status':
                     recordings.status(msg)
                     continue
-                if cmd == 'rec_start':
+                if cmd in ('mse_chunk', 'mse_abort', 'mse_status', 'mse_progress'):
+                    getattr(captures, cmd[4:])(msg)
+                    continue
+                if cmd == 'mse_start':
+                    resp = captures.start(msg)
+                elif cmd == 'mse_stop':
+                    resp = captures.stop(msg)
+                elif cmd == 'rec_start':
                     resp = recordings.start(msg)
                 elif cmd == 'rec_stop':
                     resp = recordings.stop(msg)
@@ -316,6 +446,7 @@ def main():
             send_message(resp)
     finally:
         recordings.close_all()
+        captures.close_all()
 
 
 if __name__ == '__main__':

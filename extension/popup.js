@@ -1,11 +1,13 @@
 const HOST = 'videocassete_web';
 const LANG = chrome.i18n.getUILanguage();
-const DEFAULTS = { quality: 'best', threads: 8, outDir: '' };
-const ACTIVE = ['queued', 'starting', 'analyzing', 'downloading', 'merging', 'recording'];
+const DEFAULTS = { quality: 'best', threads: 8, outDir: '', postShort: 0, postHevc: false, forceH264: true, keepAds: false };
+const ACTIVE = ['queued', 'starting', 'analyzing', 'downloading', 'merging', 'recording', 'converting'];
 
 let settings = { ...DEFAULTS };
 let tab = null;
 let lastJobs = '';
+// opções "depois de pronto" que vão em cada download, captura e gravação
+const post = () => ({ post_short: Number(settings.postShort) || 0, post_hevc: !!settings.postHevc });
 
 const $ = id => document.getElementById(id);
 
@@ -131,10 +133,57 @@ async function loadStreams() {
   // analisa em paralelo; esconde as playlists que já aparecem dentro de um master
   await Promise.all(cards.map(async card => {
     const info = await card.probe();
+    card.info = info || {};
     for (const c of (info && info.children) || []) children.add(noQuery(c));
-    for (const other of cards) if (children.has(noQuery(other.item.url)) && other !== card) other.node.hidden = true;
+    for (const other of cards) if (children.has(noQuery(other.item.url)) && other !== card) { other.node.hidden = true; other.child = true; }
   }));
+  await markAds(cards.filter(c => !c.child));
   $('noStreams').hidden = cards.some(c => !c.node.hidden);
+}
+
+// Separa anúncio do vídeo principal (porte da pontuação do app Android): servidor de anúncio, URL listada
+// numa resposta VAST, ou vídeo curto perto de um bem mais longo. O principal vem primeiro e destacado.
+const AD_HOST = /(^|\.)(doubleclick\.net|googlesyndication\.com|imasdk\.googleapis\.com|amazon-adsystem\.com|adnxs\.com|springserve\.com|spotxchange\.com|teads\.tv|innovid\.com|2mdn\.net|serving-sys\.com|flashtalking\.com|vidazoo\.com|aniview\.com|connatix\.com)$/i;
+const AD_PATH = /(^|[/_.\-=])(ads?|adserver|preroll|midroll|postroll|commercials?|vast|vmap|dai|bumper)([/_.\-?=&]|$)/i;
+let showAds = false;
+
+function adReasons(url, duration, longest, vast) {
+  const reasons = [];
+  let path = '';
+  try { path = new URL(url).pathname; } catch (e) { /* noop */ }
+  if (AD_HOST.test(hostOf(url))) reasons.push(t('adReasonHost'));
+  if (vast.includes(noQuery(url))) reasons.push(t('adReasonVast'));
+  if (duration && duration <= 120 && longest > Math.max(2 * duration, 150)) reasons.push(t('adReasonShort', Math.round(duration), clock(longest)));
+  if (!reasons.length && AD_PATH.test(path)) reasons.push(t('adReasonPath'));
+  return reasons.join('; ');
+}
+
+async function markAds(cards) {
+  if (!cards.length) return;
+  let vast = [];
+  try { vast = (await chrome.runtime.sendMessage({ type: 'vast-list', tabId: tab.id })) || []; } catch (e) { /* noop */ }
+  const longest = Math.max(0, ...cards.map(c => c.info.duration || 0));
+  for (const c of cards) c.ad = adReasons(c.item.url, c.info.duration || 0, longest, vast);
+  const main = cards.filter(c => !c.ad).sort((a, b) => (b.info.duration || 0) - (a.info.duration || 0))[0];
+  for (const c of cards) {
+    c.node.classList.toggle('ad', !!c.ad);
+    if (c.ad) {
+      c.setBadge(t('badgeAd'), 'adtag', c.ad);
+      c.node.hidden = !showAds;
+    } else if (c === main && cards.length > 1) {
+      c.setBadge(t('badgeMain'), 'main', t('badgeMainTitle'));
+      c.node.parentNode.prepend(c.node);
+    }
+  }
+  const ads = cards.filter(c => c.ad);
+  const label = () => (showAds ? t('adsHide', ads.length) : t('adsShow', ads.length));
+  $('adsToggle').hidden = !ads.length;
+  $('adsToggle').textContent = label();
+  $('adsToggle').onclick = () => {
+    showAds = !showAds;
+    for (const c of ads) c.node.hidden = !showAds;
+    $('adsToggle').textContent = label();
+  };
 }
 
 function streamCard(item) {
@@ -145,10 +194,12 @@ function streamCard(item) {
   const errBox = el('div', { class: 'err', hidden: true });
   const select = el('select', { disabled: true });
   const button = el('button', { class: 'primary', textContent: t('download'), disabled: true });
+  const badge = el('span', { class: 'tag', hidden: true });
   const node = el('div', { class: 'card' },
-    el('div', { class: 'top' }, el('span', { class: 'tag', textContent: item.kind.toUpperCase() }),
+    el('div', { class: 'top' }, el('span', { class: 'tag', textContent: item.kind.toUpperCase() }), badge,
       el('span', { class: 'name', textContent: name, title: item.url })),
     meta, errBox, el('div', { class: 'actions' }, select, button));
+  const setBadge = (text, cls, title) => { badge.hidden = false; badge.textContent = text; badge.className = 'tag ' + cls; badge.title = title; };
 
   let recordInstead = false;
   let probeHosts = [hostOf(item.url)];
@@ -177,6 +228,7 @@ function streamCard(item) {
         cmd: 'download', url: item.url, headers: item.headers, title: tab.title, cookies: await cookies,
         host_cookies: await hostCookies(probeHosts), host_headers: await playerHeaders(probeHosts),
         quality: select.value || settings.quality, threads: settings.threads, out_dir: settings.outDir,
+        keep_ads: !!settings.keepAds, ...(select.value === 'mp3' ? {} : post()),
       });
       button.textContent = t('sent');
       refreshJobs();
@@ -193,6 +245,7 @@ function streamCard(item) {
       if (info.duration) bits.push(clock(info.duration));
       if (info.variants.length) bits.push(info.variants.length > 1 ? t('qualityMany', info.variants.length) : t('qualityOne'));
       if (info.size) bits.push(mb(info.size));
+      if (info.ads) bits.push(t('adsEmbedded', info.ads) + ' ' + (settings.keepAds ? t('adsKept') : t('adsRemoved')));
       meta.textContent = bits.join(' · ');
       if (info.error) {
         offerRecording(info.error);
@@ -216,7 +269,7 @@ function streamCard(item) {
     }
   }
 
-  return { node, item, probe };
+  return { node, item, probe, setBadge };
 }
 
 // ---------------------------------------------------------------- gravação pela página
@@ -227,6 +280,8 @@ async function startRecording(target) {
     fromStart: $('recFromStart').checked,
     outDir: settings.outDir,
     waitForAds: true,
+    postShort: Number(settings.postShort) || 0,
+    postHevc: !!settings.postHevc,
     target,   // { frameId, index } quando escolhido na lista "Vídeos na página"
   };
   let resp;
@@ -306,12 +361,13 @@ function pageVideoCard(v) {
           await native({
             cmd: 'download', url: v.link, title, cookies: await siteCookies(v.link),
             quality: format.value === 'mp3' ? 'mp3' : settings.quality, threads: settings.threads, out_dir: settings.outDir,
+            ...(format.value === 'mp3' ? {} : post()),
           });
         } else {        // <video src="https://..."> comum
           await native({
             cmd: 'download', url: v.direct, title: v.label || tab.title, headers: { Referer: tab.url },
             host_cookies: await hostCookies([hostOf(v.direct)]), quality: 'best',
-            threads: settings.threads, out_dir: settings.outDir,
+            threads: settings.threads, out_dir: settings.outDir, ...post(),
           });
         }
         say(t('sentToDownloads'), true);
@@ -382,7 +438,7 @@ async function refreshJobs() {
 
 function jobCard(job) {
   const active = ACTIVE.includes(job.status);
-  const recording = job.kind === 'recording';
+  const recording = job.kind === 'recording' || job.kind === 'mse';   // captura pelo player se comporta como gravação
   let detail = chrome.i18n.getMessage('st_' + job.status) || job.status;
   if (recording && job.status === 'recording') {
     detail += ' · ' + (clock(job.position) || '0:00') + (job.duration ? ' / ' + clock(job.duration) : '');
@@ -393,6 +449,7 @@ function jobCard(job) {
   } else if (job.total && job.unit !== 'percent') {
     detail += ' · ' + t('segments', job.done, job.total);
   }
+  if (job.status === 'converting' && job.note) detail += ' · ' + job.note;
   if (job.bytes) detail += ' · ' + mb(job.bytes);
   if (job.status === 'downloading' && job.speed) detail += ' · ' + mb(job.speed) + '/s';
 
@@ -410,7 +467,7 @@ function jobCard(job) {
     class: primary ? 'primary' : '', textContent: label,
     onclick: async ev => {
       ev.target.disabled = true;
-      const resp = await chrome.runtime.sendMessage({ type: 'record-stop', jobId: job.id, discard });
+      const resp = await chrome.runtime.sendMessage({ type: job.kind === 'mse' ? 'capture-stop' : 'record-stop', jobId: job.id, discard });
       if (!resp || !resp.ok) {
         try { await native({ cmd: discard ? 'cancel' : 'resume', id: job.id }); } catch (e) { alertInline(card, e.message); }
       }
@@ -454,6 +511,7 @@ function jobCard(job) {
     el('div', { class: 'top' }, el('span', { class: 'name', textContent: job.title, title: job.output || job.title })),
     el('div', { class: 'meta', textContent: detail }),
     job.error ? el('div', { class: 'err', textContent: job.error }) : null,
+    job.status === 'done' && job.note ? el('div', { class: 'meta wrap', textContent: job.note }) : null,
     el('div', { class: 'bar' }, el('div', { style: `width:${percent}%` })),
     el('div', { class: 'actions' }, ...buttons));
   return card;
@@ -463,6 +521,83 @@ function alertInline(card, message) {
   card.append(el('div', { class: 'err', textContent: message }));
 }
 
+// ---------------------------------------------------------------- captura pelo player (MSE)
+
+let lastCapture = '';
+
+async function loadCapture() {
+  if (!tab || !/^https?:/i.test(tab.url || '')) return;
+  let list = [];
+  try { list = (await chrome.runtime.sendMessage({ type: 'mse-list', tabId: tab.id })) || []; } catch (e) { return; }
+  // fonte de anúncio fica de fora; no feed, só a que está tocando (ou as 2 mais recentes)
+  const live = list.filter(p => p.tracks.length && !p.adUi && !(p.replaced && p.dur > 0 && p.dur <= 120));
+  const playing = live.filter(p => p.playing);
+  const shown = playing.length ? playing : live.sort((a, b) => Math.max(b.lastPlay, b.order) - Math.max(a.lastPlay, a.order)).slice(0, 2);
+  const snapshot = JSON.stringify(shown.map(p => [p.sess, p.playing, p.dur, p.h]));
+  if (snapshot === lastCapture) return;
+  lastCapture = snapshot;
+  $('captureSection').hidden = !shown.length;
+  $('capture').replaceChildren(...shown.map(captureCard));
+}
+
+function captureCard(p) {
+  const bits = [];
+  if (p.playing) bits.push(t('playing'));
+  if (p.dur > 0) bits.push(clock(p.dur));
+  if (p.h) bits.push(p.h + 'p');
+  bits.push(p.tracks.map(x => x.split(';')[0].split('/')[1]).join(' + '));
+  if (p.tracks.some(x => /webm/i.test(x))) bits.push(t('capWebm'));
+  const errBox = el('div', { class: 'err', hidden: true });
+  const go = el('button', {
+    class: 'primary', textContent: t('capture'), disabled: p.drm, title: p.drm ? t('capDrm') : '',
+    onclick: async ev => {
+      ev.target.disabled = true;
+      let resp;
+      try {
+        resp = await chrome.runtime.sendMessage({
+          type: 'capture-start', tabId: tab.id, frameId: p.frameId, sess: p.sess, title: tab.title, pageUrl: tab.url,
+          options: {
+            speed: Number($('capSpeed').value) || 2, fromStart: $('capFromStart').checked, autoSkip: $('capSkip').checked,
+            outDir: settings.outDir, postShort: Number(settings.postShort) || 0, postHevc: !!settings.postHevc,
+          },
+        });
+      } catch (e) {
+        resp = { ok: false, error: /Receiving end/i.test(e.message) ? t('extUpdated') : e.message };
+      }
+      if (resp && resp.ok) { ev.target.textContent = t('capturingOk'); lastJobs = ''; setTimeout(refreshJobs, 600); }
+      else { errBox.hidden = false; errBox.textContent = (resp && resp.error) || t('noExtResponse'); ev.target.disabled = false; }
+    },
+  });
+  return el('div', { class: 'card' + (p.playing ? ' playing' : '') },
+    el('div', { class: 'top' }, el('span', { class: 'tag alt', textContent: t('capPlayerTag') }),
+      el('span', { class: 'name', textContent: (tab.title || t('capPlayerVideo')).replace(/^\(\d+\)\s*/, '') })),
+    el('div', { class: 'meta', textContent: bits.join(' · ') }),
+    errBox, el('div', { class: 'actions' }, go));
+}
+
+// ---------------------------------------------------------------- AdBlock por site
+
+async function setupAdblock() {
+  if (!tab || !/^https?:/i.test(tab.url || '')) return;
+  const site = hostOf(tab.url).replace(/^(www|m)\./, '');
+  const btn = $('adblockBtn');
+  const paint = on => {
+    btn.hidden = false;
+    btn.textContent = on ? t('adblockOn') : t('adblockOff');
+    btn.className = 'small-btn ' + (on ? 'on' : 'off');
+    btn.title = on ? t('adblockTitleOn', site) : t('adblockTitleOff', site);
+  };
+  const { adblockOff = [] } = await chrome.storage.local.get('adblockOff');
+  let on = !adblockOff.includes(site);
+  paint(on);
+  btn.onclick = async () => {
+    on = !on;
+    paint(on);
+    await chrome.runtime.sendMessage({ type: 'adblock-set', site, on });
+    chrome.tabs.reload(tab.id);
+  };
+}
+
 // ---------------------------------------------------------------- configurações e link manual
 
 async function loadSettings() {
@@ -470,15 +605,23 @@ async function loadSettings() {
   $('defQuality').value = settings.quality;
   $('threads').value = settings.threads;
   $('outDir').value = settings.outDir;
+  $('postShort').value = String(settings.postShort || 0);
+  $('postHevc').checked = !!settings.postHevc;
+  $('forceH264').checked = settings.forceH264 !== false;
+  $('keepAds').checked = !!settings.keepAds;
   const save = () => {
     settings = {
       quality: $('defQuality').value,
       threads: Math.min(32, Math.max(1, Number($('threads').value) || DEFAULTS.threads)),
       outDir: $('outDir').value.trim(),
+      postShort: Number($('postShort').value) || 0,
+      postHevc: !!$('postHevc').checked,
+      forceH264: !!$('forceH264').checked,
+      keepAds: !!$('keepAds').checked,
     };
     chrome.storage.local.set(settings);
   };
-  for (const id of ['defQuality', 'threads', 'outDir']) $(id).addEventListener('change', save);
+  for (const id of ['defQuality', 'threads', 'outDir', 'postShort', 'postHevc', 'forceH264', 'keepAds']) $(id).addEventListener('change', save);
 }
 
 async function manualDownload() {
@@ -497,7 +640,7 @@ async function manualDownload() {
     const info = await native({ cmd: 'probe', url, headers, cookies });  // recusa página HTML, DRM e live
     if (info.error) throw new Error(info.error);
     await native({ cmd: 'download', url, headers, cookies, title: info.title || (tab ? tab.title : ''), quality: settings.quality,
-      threads: settings.threads, out_dir: settings.outDir });
+      threads: settings.threads, out_dir: settings.outDir, keep_ads: !!settings.keepAds, ...post() });
     $('manualUrl').value = '';
     refreshJobs();
   } catch (e) {
@@ -552,6 +695,9 @@ async function init() {
   setupRecorderBox();
   $('pageVideosRefresh').addEventListener('click', loadPageVideos);
   loadPageVideos();
+  setupAdblock();
+  loadCapture();
+  setInterval(loadCapture, 2000);
   if (tab) loadStreams();
 }
 

@@ -403,7 +403,9 @@ def parse_dash(text, base):
     periods = xml_children(root, 'Period')
     if not periods:
         raise StreamError(tr('mpd_no_period'))
-    period = periods[0]
+    period, notes = main_period(periods, total)   # pré-roll costurado em outro Period fica de fora
+    for n in notes:
+        log(n)
     period_dur = iso_duration(period.get('duration')) or total
     pbase = with_base(period, base)
     reps = []
@@ -507,10 +509,13 @@ def probe(url, headers, cookies=None):
                 variants, audios = parse_hls_master(text, final)
                 out['variants'] = [{'id': v['id'], 'label': label(v), 'height': v['height']} for v in variants]
                 out['children'] = [v['url'] for v in variants] + [a['url'] for g in audios.values() for a in g]
-                media = parse_hls_media(*fetch_text(pick(variants, 'worst')['url'], headers))
+                media, notes = media_playlist(pick(variants, 'worst')['url'], headers)
                 urls += out['children']
             else:
-                media = parse_hls_media(text, final)
+                filtered, _, _, notes = hls_ad_filter(text, final)
+                media = parse_hls_media(filtered, final)
+            if notes:
+                out['ads'] = '; '.join(notes)
             out['duration'] = media['duration']
             urls += [s['url'] for s in media['segments'][:1]] + media['keys'] + ([media['init']['url']] if media['init'] else [])
         elif kind == 'dash':
@@ -613,13 +618,19 @@ def build_plan(job):
         if '#EXT-X-STREAM-INF' in text:
             variants, audios = parse_hls_master(text, final)
             v = pick(variants, quality)
-            tracks.append({'name': 'video', **parse_hls_media(*fetch_text(v['url'], headers))})
+            media, notes = media_playlist(v['url'], headers, job.get('keep_ads'))
+            tracks.append({'name': 'video', **media})
             group = audios.get(v['audio']) or []
             if group:
                 a = next((x for x in group if x['default']), group[0])
-                tracks.append({'name': 'audio', **parse_hls_media(*fetch_text(a['url'], headers))})
+                tracks.append({'name': 'audio', **media_playlist(a['url'], headers, job.get('keep_ads'))[0]})
         else:
+            notes = []
+            if not job.get('keep_ads'):
+                text, _, _, notes = hls_ad_filter(text, final)
             tracks.append({'name': 'main', **parse_hls_media(text, final)})
+        if notes:
+            log('SSAI: ' + '; '.join(notes))
     elif kind == 'dash':
         reps, _, periods = parse_dash(*fetch_text(final, headers))
         video = pick([r for r in reps if r['kind'] == 'video'], quality)
@@ -1217,6 +1228,446 @@ def finalize_recording(job, job_dir, state):
     return out
 
 
+# ---------------------------------------------------------------- anúncio costurado no stream (SSAI)
+# Porte do AdFilter.kt do app Android.
+
+AD_HOSTS = {
+    'doubleclick.net', 'googlesyndication.com', 'googleadservices.com', 'imasdk.googleapis.com', 'googletagservices.com',
+    'adservice.google.com', 'amazon-adsystem.com', 'adnxs.com', 'spotxchange.com', 'spotx.tv', 'springserve.com',
+    'teads.tv', 'vidoomy.com', 'adsrvr.org', 'rubiconproject.com', 'pubmatic.com', 'openx.net', 'criteo.com',
+    'smartadserver.com', 'advertising.com', 'adform.net', 'innovid.com', 'flashtalking.com', 'serving-sys.com',
+    'aniview.com', 'vidazoo.com', 'connatix.com', '2mdn.net', 'moatads.com',
+}
+AD_PATH = re.compile(r'(^|[/_.\-=])(ads?|adserver|adsystem|preroll|midroll|postroll|commercials?|vast|vmap|dai|bumper)'
+                     r'([/_.\-?=&]|$)', re.I)
+
+
+def is_ad_host(host):
+    h = (host or '').lower()
+    while h:
+        if h in AD_HOSTS:
+            return True
+        h = h.partition('.')[2]
+    return False
+
+
+def looks_like_ad_url(url):
+    p = urllib.parse.urlsplit(url)
+    return is_ad_host(p.hostname) or bool(AD_PATH.search(p.path or ''))
+
+
+def hls_ad_filter(text, base):
+    """Remove os trechos de anúncio de uma playlist de mídia HLS. Devolve (texto, removidos, segundos, notas)."""
+    if '#EXTINF' not in text:
+        return text, 0, 0.0, []
+    lines = [x.strip() for x in text.splitlines()]
+    hosts, durs, adpaths = [[]], [0.0], [0]
+    last = 0.0
+    for x in lines:
+        if x == '#EXT-X-DISCONTINUITY':
+            hosts.append([]); durs.append(0.0); adpaths.append(0)
+        elif x.startswith('#EXTINF:'):
+            last = float(x[8:].split(',')[0] or 0)
+        elif x and not x.startswith('#'):
+            u = urllib.parse.urljoin(base, x)
+            hosts[-1].append((urllib.parse.urlsplit(u).hostname or '').lower())
+            durs[-1] += last
+            if looks_like_ad_url(u):
+                adpaths[-1] += 1
+    total = sum(durs)
+    counts = {}
+    for h in (h for g in hosts for h in g):
+        counts[h] = counts.get(h, 0) + 1
+    main_host = max(counts, key=counts.get) if counts else None
+    ad_group = []
+    for g, hs in enumerate(hosts):
+        if not hs or len(hosts) == 1:
+            ad_group.append(False)
+            continue
+        foreign = all(h != main_host for h in hs)
+        adhost = any(is_ad_host(h) for h in hs)
+        adpath = adpaths[g] * 2 >= len(hs)
+        short_ = durs[g] <= 120 and total > 3 * durs[g]
+        ad_group.append(adhost or (foreign and (adpath or short_)) or (adpath and short_))
+
+    out, pending, stateful = [], [], []
+    group, in_cue, pending_disc, kept_any = 0, False, False, False
+    removed, removed_sec, interstitials, seg_dur = 0, 0.0, 0, 0.0
+    for x in lines:
+        if x.startswith('#EXT-X-CUE-OUT-CONT'):
+            continue
+        if x.startswith('#EXT-X-CUE-OUT'):
+            in_cue = True
+        elif x.startswith('#EXT-X-CUE-IN'):
+            in_cue = False
+        elif x.startswith('#EXT-X-DATERANGE'):
+            if 'com.apple.hls.interstitial' in x:
+                interstitials += 1
+            elif 'SCTE35-OUT' in x:
+                in_cue = True
+            elif 'SCTE35-IN' in x:
+                in_cue = False
+            else:
+                out.append(x)
+        elif x == '#EXT-X-DISCONTINUITY':
+            group += 1
+            pending_disc = True
+        elif x.startswith('#'):
+            if x.startswith(('#EXTINF', '#EXT-X-BYTERANGE', '#EXT-X-PROGRAM-DATE-TIME', '#EXT-X-GAP', '#EXT-X-BITRATE')):
+                if x.startswith('#EXTINF:'):
+                    seg_dur = float(x[8:].split(',')[0] or 0)
+                pending.append(x)
+            elif x.startswith(('#EXT-X-KEY', '#EXT-X-MAP')):
+                stateful.append(x)
+            else:
+                out.append(x)
+        elif x:
+            if in_cue or ad_group[group]:
+                removed += 1
+                removed_sec += seg_dur
+                pending.clear()
+                pending_disc = True
+            else:
+                if pending_disc and kept_any:
+                    out.append('#EXT-X-DISCONTINUITY')
+                pending_disc = False
+                out += stateful + pending + [x]
+                stateful, pending = [], []
+                kept_any = True
+            seg_dur = 0.0
+    if not removed and not interstitials:
+        return text, 0, 0.0, []
+    if removed_sec > 0.9 * total:
+        return text, 0, 0.0, [tr('ssai_skipped')]
+    notes = []
+    if removed:
+        notes.append(tr('ssai_removed', n=removed, s=int(removed_sec)))
+    if interstitials:
+        notes.append(tr('ssai_interstitials', n=interstitials))
+    return '\n'.join(out) + '\n', removed, removed_sec, notes
+
+
+def media_playlist(url, headers, keep_ads=False):
+    """Lê e interpreta uma playlist de mídia HLS, sem os trechos de anúncio. Devolve (mídia, notas)."""
+    text, final = fetch_text(url, headers)
+    notes = []
+    if not keep_ads:
+        text, removed, _, notes = hls_ad_filter(text, final)
+        if removed:
+            log('SSAI: ' + '; '.join(notes))
+    return parse_hls_media(text, final), notes
+
+
+def main_period(periods, total):
+    """DASH com vários Periods: escolhe o principal (o mais longo que não seja anúncio)."""
+    if len(periods) == 1:
+        return periods[0], []
+    durs, cursor = [], 0.0
+    for i, p in enumerate(periods):
+        start = iso_duration(p.get('start')) if p.get('start') else cursor
+        nxt = iso_duration(periods[i + 1].get('start')) if i + 1 < len(periods) and periods[i + 1].get('start') else None
+        dur = iso_duration(p.get('duration')) or ((nxt - start) if nxt is not None else max(total - start, 0))
+        durs.append(dur)
+        cursor = start + dur
+
+    def ad_like(i):
+        p = periods[i]
+        sig = ' '.join([p.get('id') or ''] + [(b.text or '') for b in p.iter() if xml_tag(b) == 'BaseURL'] +
+                       [(t.get('media') or '') for t in p.iter() if xml_tag(t) == 'SegmentTemplate'])
+        scte = any('scte' in (e.get('schemeIdUri') or '').lower() for e in xml_children(p, 'EventStream'))
+        short_ = durs[i] <= 120 and max(durs) > 3 * durs[i]
+        return bool(AD_PATH.search(sig)) or any(is_ad_host(h) for h in re.findall(r'https?://([^/\s]+)', sig)) or (short_ and scte)
+
+    candidates = [i for i in range(len(periods)) if not ad_like(i)] or list(range(len(periods)))
+    best = max(candidates, key=lambda i: durs[i])
+    ads = sum(1 for i in range(len(periods)) if i != best and ad_like(i))
+    return periods[best], [tr('dash_main_period', n=len(periods), s=int(durs[best]), ads=ads)]
+
+
+# ---------------------------------------------------------------- captura pelo player (MSE)
+# Porte do Fmp4.kt/MseMuxer.kt do app Android: os pedaços chegam como o player entregou ao
+# SourceBuffer; aqui viram fragmentos ordenados pelo tfdt, sem repetidos e sem anúncio.
+
+def mp4_child(b, start, end, typ):
+    p = start
+    while p + 8 <= end:
+        size = int.from_bytes(b[p:p + 4], 'big')
+        hdr = 8
+        if size == 1:
+            size, hdr = int.from_bytes(b[p + 8:p + 16], 'big'), 16
+        elif size == 0:
+            size = end - p
+        if size < hdr or p + size > end:
+            return None
+        if b[p + 4:p + 8] == typ:
+            return p + hdr, p + size
+        p += size
+    return None
+
+
+def mp4_path(b, *types):
+    r = (0, len(b))
+    for t in types:
+        r = mp4_child(b, r[0], r[1], t)
+        if not r:
+            return None
+    return r
+
+
+def mp4_timescale(init):
+    r = mp4_path(init, b'moov', b'trak', b'mdia', b'mdhd')
+    if not r:
+        return 90000
+    off = r[0] + (4 + 16 if init[r[0]] == 1 else 4 + 8)
+    return int.from_bytes(init[off:off + 4], 'big') or 90000
+
+
+def mp4_tfdt(moof):
+    """(posição do valor, tamanho em bytes, valor) do tfdt do primeiro traf."""
+    r = mp4_path(moof, b'moof', b'traf', b'tfdt')
+    if not r:
+        return None
+    width = 8 if moof[r[0]] == 1 else 4
+    return r[0] + 4, width, int.from_bytes(moof[r[0] + 4:r[0] + 4 + width], 'big')
+
+
+def read_records(path):
+    with open(path, 'rb') as f:
+        while True:
+            head = f.read(5)
+            if len(head) < 5:
+                return
+            kind, n = head[0], int.from_bytes(head[1:5], 'big')
+            yield kind, f.read(n)
+
+
+def assemble_track(raw, out_base, ads):
+    """Monta a faixa a partir de track_<faixa>.raw. Devolve (arquivo, é_webm, segundos_descartados, anúncio_removido)."""
+    records = list(read_records(raw))
+    data_records = [d for k, d in records if k == 1 and d]
+    if not data_records:
+        return None
+    if data_records[0][:4] == b'\x1a\x45\xdf\xa3':   # WebM: o fluxo vai como veio (o ffmpeg refaz os tempos)
+        out = out_base.with_suffix('.webm')
+        with open(out, 'wb') as f:
+            for d in data_records:
+                f.write(d)
+        return out, True, 0.0, 0.0
+    parts = {}   # stsd (codec) -> {'init', 'ts', 'frags': [(dt, moof, mdat)]}
+    current, ftyp, moof, buf = None, b'', None, bytearray()
+    for kind, d in records:
+        if kind == 2:   # abort: o player descartou o que estava pela metade
+            buf.clear()
+            moof = None
+            continue
+        buf += d
+        while len(buf) >= 8:
+            size, hdr = int.from_bytes(buf[0:4], 'big'), 8
+            if size == 1:
+                if len(buf) < 16:
+                    break
+                size, hdr = int.from_bytes(buf[8:16], 'big'), 16
+            if size < hdr or size > 1_000_000_000:
+                buf.clear()
+                moof = None
+                break
+            if len(buf) < size:
+                break
+            box = bytes(buf[:size])
+            del buf[:size]
+            typ = box[4:8]
+            if typ == b'ftyp':
+                ftyp = box
+            elif typ == b'moov':
+                init = ftyp + box
+                ftyp = b''
+                r = mp4_path(init, b'moov', b'trak', b'mdia', b'minf', b'stbl', b'stsd')
+                key = init[r[0]:r[1]] if r else init
+                current = parts.setdefault(key, {'init': init, 'ts': mp4_timescale(init), 'frags': []})
+            elif typ == b'moof':
+                moof = box
+            elif typ == b'mdat' and moof is not None and current is not None:
+                t = mp4_tfdt(moof)
+                if t:
+                    current['frags'].append((t[2], moof, box))
+                moof = None
+    if not parts:
+        return None
+
+    def span(p):
+        return (max(f[0] for f in p['frags']) - min(f[0] for f in p['frags'])) / p['ts'] if p['frags'] else 0
+
+    main = max(parts.values(), key=lambda p: (span(p), len(p['frags'])))
+    dropped = sum(span(p) for p in parts.values() if p is not main)
+    ts = main['ts']
+    intervals = sorted((int(a * ts), int(b * ts)) for a, b in ads if b > a)
+    out = out_base.with_suffix('.mp4')
+    removed_total, seen = 0, set()
+    with open(out, 'wb') as f:
+        f.write(main['init'])
+        for dt, mf, md in sorted(main['frags'], key=lambda x: x[0]):
+            if dt in seen:   # o player baixou o mesmo trecho de novo
+                continue
+            seen.add(dt)
+            if any(a <= dt < b for a, b in intervals):   # anúncio costurado no mesmo stream
+                continue
+            shift = sum(b - a for a, b in intervals if b <= dt)
+            if shift:   # fecha o buraco que o anúncio deixou
+                pos, width, value = mp4_tfdt(mf)
+                new = value - shift
+                if 0 <= new < (1 << (8 * width)):
+                    mf = mf[:pos] + new.to_bytes(width, 'big') + mf[pos + width:]
+            removed_total = max(removed_total, shift)
+            f.write(mf)
+            f.write(md)
+    return out, False, dropped, removed_total / ts
+
+
+def finalize_mse(job, job_dir, state):
+    state.set(status='merging', unit='percent', total=100, done=100, speed=0, note=tr('merging_tracks'))
+    ads = job.get('ads') or []
+    pieces, notes = [], []
+    for kind in ('video', 'audio'):
+        raw = job_dir / f'track_{kind}.raw'
+        if raw.exists():
+            r = assemble_track(raw, job_dir / f'final_{kind}', ads)
+            if r:
+                pieces.append(r)
+                if r[2] > 1:
+                    notes.append(tr('cap_other_quality', s=int(r[2]), kind=kind))
+    if not pieces:
+        raise StreamError(tr('cap_unusable'))
+    removed_ad = max(p[3] for p in pieces)
+    if removed_ad > 0.5:
+        notes.append(tr('cap_ads_removed', s=int(removed_ad)))
+    ff = find_ffmpeg()
+    out_dir = Path(job.get('out_dir') or plat.default_downloads())
+    out_dir.mkdir(parents=True, exist_ok=True)
+    webm = [p[1] for p in pieces]
+    ext = '.webm' if all(webm) else ('.mkv' if any(webm) else '.mp4')
+    base = out_dir / safe_name(job.get('title'))
+    if not ff:
+        if len(pieces) == 1:
+            out = unique_path(base.with_suffix(pieces[0][0].suffix))
+            shutil.move(pieces[0][0], out)
+            return out, notes
+        raise StreamError(tr('cap_needs_ffmpeg', hint=plat.install_hint('ffmpeg')))
+    out = unique_path(base.with_suffix(ext))
+    cmd = [ff, '-hide_banner', '-loglevel', 'error', '-y', '-fflags', '+genpts']
+    for p in pieces:
+        cmd += ['-i', str(p[0])]
+    for i in range(len(pieces)):
+        cmd += ['-map', f'{i}']
+    cmd += ['-c', 'copy'] + (['-movflags', '+faststart'] if ext == '.mp4' else []) + [str(out)]
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace', creationflags=NO_WINDOW)
+    if r.returncode != 0:
+        out.unlink(missing_ok=True)
+        raise StreamError(tr('ffmpeg_cap_failed', err=r.stderr.strip()[-500:]))
+    for p in pieces:
+        p[0].unlink(missing_ok=True)
+    for raw in job_dir.glob('track_*.raw'):
+        raw.unlink(missing_ok=True)
+    dur = float(job.get('duration') or 0)
+    got = media_info(ff, out).get('duration') or 0
+    if dur > 0 and got and got < dur * 0.97:
+        notes.append(tr('cap_partial', got=int(got), dur=int(dur)))
+    return out, notes
+
+
+# ---------------------------------------------------------------- depois de pronto: resolução e HEVC
+# Porte do PostProcess.kt: lado menor 240/360 (vídeo em pé não fica minúsculo), nunca aumenta,
+# bitrate proporcional ao original com teto; se sair maior que o original, fica o original.
+
+def media_info(ff, path):
+    r = subprocess.run([ff, '-hide_banner', '-i', str(path)], capture_output=True, text=True, encoding='utf-8',
+                       errors='replace', creationflags=NO_WINDOW)
+    err = r.stderr
+    info = {}
+    m = re.search(r'Duration: (\d+):(\d+):([\d.]+)', err)
+    if m:
+        info['duration'] = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+    m = re.search(r'bitrate: (\d+) kb/s', err)
+    if m:
+        info['bitrate'] = int(m.group(1)) * 1000
+    m = re.search(r'Stream #\d+:\d+[^\n]*Video: [^\n]*?(\d{2,5})x(\d{2,5})', err)
+    if m:
+        info['width'], info['height'] = int(m.group(1)), int(m.group(2))
+    rot = re.search(r'rotation of (-?[\d.]+) degrees', err) or re.search(r'rotate\s*:\s*(-?\d+)', err)
+    if rot and abs(round(float(rot.group(1)))) % 180 == 90 and 'width' in info:
+        info['width'], info['height'] = info['height'], info['width']
+    info['audio_webm'] = bool(re.search(r'Audio: (opus|vorbis)', err))
+    return info
+
+
+def encoder_args(ff, hevc):
+    """Encoders na ordem de preferência: placa de vídeo (NVENC, VideoToolbox no Mac) e depois o da CPU."""
+    r = subprocess.run([ff, '-hide_banner', '-encoders'], capture_output=True, text=True, encoding='utf-8',
+                       errors='replace', creationflags=NO_WINDOW)
+    names = r.stdout
+    if hevc:
+        options = [('hevc_nvenc', ['-c:v', 'hevc_nvenc', '-preset', 'p5']),
+                   ('hevc_videotoolbox', ['-c:v', 'hevc_videotoolbox'])]
+        return [a + ['-tag:v', 'hvc1'] for n, a in options if n in names] + \
+            [['-c:v', 'libx265', '-preset', 'medium', '-tag:v', 'hvc1']]
+    options = [('h264_nvenc', ['-c:v', 'h264_nvenc', '-preset', 'p5']),
+               ('h264_videotoolbox', ['-c:v', 'h264_videotoolbox'])]
+    return [a for n, a in options if n in names] + [['-c:v', 'libx264', '-preset', 'veryfast']]
+
+
+def post_process(output, job, state):
+    short = int(job.get('post_short') or 0)
+    hevc = bool(job.get('post_hevc'))
+    output = Path(output)
+    if not (short or hevc) or not output.is_file() or output.suffix.lower() in ('.mp3', '.m4a', '.opus', '.aac'):
+        return output, []
+    ff = find_ffmpeg()
+    if not ff:
+        return output, [tr('post_no_ffmpeg')]
+    info = media_info(ff, output)
+    if 'width' not in info:
+        return output, [tr('post_unreadable')]
+    w, h = info['width'], info['height']
+    side = min(w, h)
+    target = short if 0 < short < side else side
+    if target == side and not hevc:
+        return output, [tr('post_already', p=side)]
+    scale = target / side
+    ow, oh = max(2, int(w * scale) // 2 * 2), max(2, int(h * scale) // 2 * 2)
+    src_br = max((info.get('bitrate') or 4_000_000) - 160_000, 300_000)
+    br = src_br * (ow * oh) / (w * h)
+    cap = ow * oh * 3.0
+    if hevc:
+        br, cap = br * 0.6, cap * 0.6
+    br = int(max(min(br, cap), 150_000))
+    label = (f'{target}p' if target != side else f'{w}x{h}') + (' HEVC' if hevc else '')
+    state.set(status='converting', note=tr('post_converting', label=label), speed=0)
+    tmp = output.with_name(output.stem + '.converting.mp4')
+    audio = ['-c:a', 'aac', '-b:a', '160k'] if info.get('audio_webm') else ['-c:a', 'copy']
+    last_err = ''
+    for enc in encoder_args(ff, hevc):
+        cmd = [ff, '-hide_banner', '-loglevel', 'error', '-y', '-i', str(output)]
+        if target != side:
+            cmd += ['-vf', f'scale={ow}:{oh}']
+        cmd += enc + ['-b:v', str(br), '-maxrate', str(int(br * 1.5)), '-bufsize', str(br * 2)] + audio + \
+            ['-movflags', '+faststart', str(tmp)]
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace', creationflags=NO_WINDOW)
+        if r.returncode == 0 and tmp.exists():
+            break
+        last_err = r.stderr.strip()[-300:]
+        tmp.unlink(missing_ok=True)
+    if not tmp.exists():
+        return output, [tr('post_failed', err=last_err)]
+    before, after = output.stat().st_size, tmp.stat().st_size
+    if after >= before:
+        tmp.unlink(missing_ok=True)
+        return output, [tr('post_bigger')]
+    output.unlink()
+    final = unique_path(output.with_suffix('.mp4'))
+    tmp.rename(final)
+    size = f'{ow}x{oh}' + (' HEVC' if hevc else '')
+    return final, [tr('post_done', label=size, before=f'{before / 1048576:.1f}', after=f'{after / 1048576:.1f}')]
+
+
 # ---------------------------------------------------------------- execução
 
 def run_job(job_dir):
@@ -1242,16 +1693,19 @@ def run_job(job_dir):
     seg_dir = job_dir / 'segments'
     log(f'start: {short(job["url"])} quality={job.get("quality") or "best"}')
     try:
-        if job.get('kind') == 'recording':
-            output = finalize_recording(job, job_dir, state)
-            state.set(status='done', output=str(output), unit='percent', total=100, done=100, speed=0)
+        if job.get('kind') in ('recording', 'mse'):
+            output, notes = finalize_mse(job, job_dir, state) if job['kind'] == 'mse' else (finalize_recording(job, job_dir, state), [])
+            output, more = post_process(output, job, state)
+            state.set(status='done', output=str(output), unit='percent', total=100, done=100, speed=0,
+                      note='; '.join(notes + more))
             log(f'recording ready: {output}')
             return state.data
         if uses_ytdlp(job['url']):
             output = run_youtube_job(job, job_dir, state, cancel)
             shutil.rmtree(seg_dir, ignore_errors=True)
             (job_dir / 'cookies.txt').unlink(missing_ok=True)
-            state.set(status='done', output=str(output), done=100, speed=0,
+            output, more = post_process(output, job, state)
+            state.set(status='done', output=str(output), done=100, speed=0, note='; '.join(more),
                       title=Path(output).name if Path(output).is_file() else title)   # lista mostra o arquivo final
             log(f'done: {output}')
             return state.data
@@ -1290,7 +1744,8 @@ def run_job(job_dir):
         shutil.rmtree(seg_dir, ignore_errors=True)
         cookie_jar.unlink(missing_ok=True)
         player_headers.unlink(missing_ok=True)
-        state.set(status='done', output=str(output), speed=0)
+        output, more = post_process(output, job, state)
+        state.set(status='done', output=str(output), speed=0, note='; '.join(more))
         log(f'done: {output}')
     except Cancelled:
         shutil.rmtree(seg_dir, ignore_errors=True)

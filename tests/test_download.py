@@ -117,7 +117,7 @@ class HostProtocolTest(unittest.TestCase):
                                               {'cmd': 'cancel', 'id': '../etc', 'lang': 'en'}])
         self.assertTrue(ping['ok'])
         self.assertEqual(ping['reqId'], 1)
-        self.assertEqual(ping['version'], '2.0.0')
+        self.assertEqual(ping['version'], '2.1.0')
         self.assertIn('hints', ping)
         self.assertIn('desconhecido', unknown['error'])
         self.assertFalse(missing['ok'])

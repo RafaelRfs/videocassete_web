@@ -117,7 +117,37 @@ The dashed **Record the video from the page** card works with any video that pla
 
 The recording is written to disk every second. Closing the tab keeps what was already recorded.
 
+### Capture from the player
+
+The **Capture from the player** section appears when the tab has a video playing through MSE (YouTube, Instagram, Facebook and players with `blob:`). It keeps the bytes the page's own player receives, with no re-encoding:
+
+- **Speed:** 1x, 2x, 4x or 8x. The video plays muted and fast while the data comes in; keep the tab open until it ends.
+- **from the start:** what the player had already received before the click is included too, up to 96 MB.
+- **skip ads:** clicks "Skip" for you.
+- Ads in the middle of the video are cut out. In a feed (Shorts, reels), only the video that is playing shows up.
+- By default the extension asks the player for H.264/AAC only, so the result is an MP4. With it off in Settings, YouTube and others send VP9/AV1/Opus and the file is `.webm`/`.mkv`.
+
+### Ads
+
+- **AdBlock button** at the top: turns blocking of ad servers on or off for the tab's site only (`declarativeNetRequest`). Switching reloads the tab.
+- **"In this tab" list:** the main video is marked **MAIN**. Ads are hidden behind "Show N ad(s)", each with the reason: ad server, URL listed in a VAST response, or a short video next to a long one.
+- **Ads stitched into the stream (SSAI):**
+  - in HLS, the parts between CUE-OUT and CUE-IN, SCTE-35 DATERANGE, interstitials and blocks from ad servers are left out of the file;
+  - in DASH with several periods, only the main period is downloaded.
+
+### After it's done
+
+At the top of the popup, **After it's done**: **Original**, **360p** or **240p**, and **HEVC**. It applies to any download, capture or recording. Music (MP3) is left as is.
+
+- The resolution counts the short side: a 1080x1920 portrait video becomes 240x426. It never upscales.
+- Uses the graphics card when ffmpeg supports it (NVENC on Windows/Linux, VideoToolbox on Mac), otherwise `libx265`/`libx264`.
+- The bitrate is proportional to the original, with a cap.
+- If the result is bigger than the original, the original is kept. The card shows the size before and after.
+
 ### Settings (bottom of the popup)
+
+- **Ask the player for H.264/AAC only:** on by default, so captures come out as MP4. Reload the page after changing it.
+- **Keep ads embedded in the stream (SSAI):** off by default.
 
 - **Default quality:** best, up to 1080p/720p/480p, or lowest.
 - **Parallel connections:** 8 by default. Raise it (16–32) on fast connections. The helper lowers it automatically if the site refuses.
